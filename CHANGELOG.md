@@ -1,8 +1,17 @@
 # Changelog
 
+[Français](CHANGELOG.fr.md)
+
 All notable changes to `phil/search-loupe` will be documented in this file.
 
 Updates should follow the [Keep a CHANGELOG](https://keepachangelog.com/) principles.
+
+## 0.1.3-alpha - 2026-12-01
+
+### Security
+
+- Requires the latest minor of `phil/search-bundle` (0.3): 0.2.0-alpha, without the security fixes of 0.3.0-alpha, is no
+  longer accepted. The `SearchIndex` port it implements is the same as in 0.2.
 
 ## 0.1.2-alpha - 2026-11-24
 
