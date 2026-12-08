@@ -1,4 +1,4 @@
-<!-- phil-dev source-sha256=2926f14307a408da7fe6c6080e6e3b5af0055810971a7c25b0bfb198d3622342 -->
+<!-- phil-dev source-sha256=081260714890333ccb0e830b6c54fcdff8d33970681616a59a8a8598fb32bf6d -->
 # Journal des modifications
 
 [English](CHANGELOG.md)
@@ -9,7 +9,27 @@ Les mises à jour suivent les principes de [Keep a CHANGELOG](https://keepachang
 
 ## Non publié
 
-La prochaine version est la 0.1.3-alpha.
+La prochaine version est la 0.1.4-alpha.
+
+### Modifié
+
+- Écrit `phil_search.json` et efface les répertoires de fichiers de Loupe par `symfony/filesystem`, désormais requis.
+  Un fichier de champs qui ne peut être écrit est une `InvalidSearch` qui porte l'`IOException` de Symfony ; un ancien
+  répertoire qui ne peut être effacé reste en place, jamais relu, plutôt que de défaire une reconstruction déjà passée
+  à son nouveau répertoire.
+- Prend le verrou de chaque index par `symfony/lock`, désormais requis, nommé `LoupeIndex::LOCK_PREFIX` suivi du
+  SHA-256 du répertoire de l'index : un fichier flock dans ce répertoire, `sf.phil_search_loupe-` suivi d'un hachage,
+  au lieu de `phil_search.lock`, qui peut être supprimé une fois qu'aucun processus de la version précédente n'écrit
+  plus. Une `LockFactory` donnée en troisième argument de `LoupeIndex` prend sa place, son magasin partagé par les
+  processus qui écrivent dans le répertoire ; un magasin sans verrous partagés prend le verrou exclusif pour les
+  écritures aussi. Un verrou qui ne peut être pris est une `InvalidSearch` qui porte l'exception de Symfony.
+
+### Sécurité
+
+- Un répertoire de fichiers de Loupe qui est un lien symbolique est effacé seul, sans les fichiers vers lesquels il
+  pointe.
+
+## 0.1.3-alpha - 2026-12-01
 
 ### Sécurité
 

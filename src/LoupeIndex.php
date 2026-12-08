@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Phil\SearchLoupe;
 
-use FilesystemIterator;
 use Loupe\Loupe\BrowseParameters;
 use Loupe\Loupe\Configuration;
 use Loupe\Loupe\Loupe;
@@ -17,9 +16,12 @@ use Phil\SearchBundle\Domain\ValueObject\Document;
 use Phil\SearchBundle\Domain\ValueObject\Index;
 use Phil\SearchBundle\Domain\ValueObject\SearchQuery;
 use Phil\SearchBundle\Domain\ValueObject\SearchResult;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
-use SplFileInfo;
+use Symfony\Component\Filesystem\Exception\IOException;
+use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\Lock\Exception\ExceptionInterface as LockException;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\SharedLockInterface;
+use Symfony\Component\Lock\Store\FlockStore;
 use Throwable;
 
 /**
@@ -41,12 +43,17 @@ use Throwable;
  * the index answers searches all along. A document that brings a new field does the same on disk, with the documents
  * the index holds copied into the new directory under the lock: Loupe is never left to migrate its own files. The
  * writes hold the lock shared, so that none lands in a directory being copied.
+ *
+ * The lock is a Symfony Lock named after the directory of the index: a flock file in that directory without a factory
+ * of its own, or the factory given, whose store may be shared by every process that writes to the directory. A store
+ * without shared locks takes the exclusive lock for writes too: they then run one at a time.
  */
 final class LoupeIndex implements SearchIndex
 {
     public const string FIELDS_FILE = 'phil_search.json';
 
-    private const string LOCK_FILE = 'phil_search.lock';
+    /** The start of the name of an index's lock, followed by the SHA-256 of the index's directory. */
+    public const string LOCK_PREFIX = 'phil_search_loupe:';
 
     private const string FIRST_DATA = 'loupe';
 
@@ -72,6 +79,7 @@ final class LoupeIndex implements SearchIndex
     public function __construct(
         private readonly LoupeFactoryInterface $factory,
         private readonly ?string $directory = null,
+        private readonly ?LockFactory $locks = null,
     ) {
     }
 
@@ -210,7 +218,7 @@ final class LoupeIndex implements SearchIndex
                 $loupe->addDocuments(array_map($this->row(...), $batch));
             }
 
-            $this->lock($index, \LOCK_EX, function () use ($index, $data, &$fields, &$loupe): void {
+            $this->lock($index, true, function () use ($index, $data, &$fields, &$loupe): void {
                 // Fields another process learned during the rebuild are kept.
                 $now = $this->stored($index);
                 $wider = $this->widen($fields, $now['searchable'], $now['filterable']);
@@ -250,7 +258,7 @@ final class LoupeIndex implements SearchIndex
         }
 
         if (null !== $this->directory && ($wider['searchable'] !== $stored['searchable'] || $wider['filterable'] !== $stored['filterable'])) {
-            $this->lock($index, \LOCK_EX, function () use ($index, $searchable, $filterable, &$stored, &$wider): void {
+            $this->lock($index, true, function () use ($index, $searchable, $filterable, &$stored, &$wider): void {
                 $stored = $this->stored($index);
                 $wider = $this->widen($stored, $searchable, $filterable);
 
@@ -369,7 +377,7 @@ final class LoupeIndex implements SearchIndex
             return;
         }
 
-        $this->lock($index, \LOCK_SH, $write);
+        $this->lock($index, false, $write);
     }
 
     /**
@@ -470,19 +478,21 @@ final class LoupeIndex implements SearchIndex
             return;
         }
 
-        $file = $this->directory.'/'.$index.'/'.self::FIELDS_FILE;
-        file_put_contents($file.'.tmp', json_encode($fields, \JSON_THROW_ON_ERROR));
-        rename($file.'.tmp', $file);
+        try {
+            new Filesystem()->dumpFile($this->directory.'/'.$index.'/'.self::FIELDS_FILE, json_encode($fields, \JSON_THROW_ON_ERROR));
+        } catch (IOException $ioException) {
+            throw new InvalidSearch(\sprintf('The fields of the index "%s" cannot be written.', $index), previous: $ioException);
+        }
     }
 
     /**
-     * Runs a read and a write of the fields alone among the processes that share the directory, with `LOCK_EX`; with
-     * `LOCK_SH`, a write of documents alongside others but never during a change of directory.
+     * Runs a read and a write of the fields alone among the processes that share the directory, exclusive; otherwise,
+     * a write of documents alongside others but never during a change of directory. The lock is freed on return, or
+     * when the critical section throws.
      *
-     * @param int<1, 2>        $operation `LOCK_SH` or `LOCK_EX`
      * @param callable(): void $critical
      */
-    private function lock(string $index, int $operation, callable $critical): void
+    private function lock(string $index, bool $exclusive, callable $critical): void
     {
         $directory = $this->directory.'/'.$index;
 
@@ -490,19 +500,35 @@ final class LoupeIndex implements SearchIndex
             throw InvalidSearch::because(\sprintf('The directory of the index "%s" cannot be created.', $index));
         }
 
-        $lock = fopen($directory.'/'.self::LOCK_FILE, 'c');
-
-        if (false === $lock) {
-            throw InvalidSearch::because(\sprintf('The index "%s" cannot be locked.', $index));
+        try {
+            $lock = ($this->locks ?? new LockFactory(new FlockStore($directory)))->createLock(self::LOCK_PREFIX.hash('sha256', $directory), null);
+            $this->acquire($lock, $exclusive);
+        } catch (LockException $lockException) {
+            throw new InvalidSearch(\sprintf('The index "%s" cannot be locked.', $index), previous: $lockException);
         }
 
-        // The lock is released when $lock is freed: on return, or when the critical section throws.
-        flock($lock, $operation);
-        $critical();
+        try {
+            $critical();
+        } finally {
+            $lock->release();
+        }
     }
 
     /**
-     * Deletes a directory of Loupe's files; another process that still has it open reads it until it opens the new one.
+     * Waits for the lock, exclusive or shared.
+     */
+    private function acquire(SharedLockInterface $lock, bool $exclusive): void
+    {
+        if ($exclusive) {
+            $lock->acquire(true);
+        } else {
+            $lock->acquireRead(true);
+        }
+    }
+
+    /**
+     * Deletes a directory of Loupe's files, a symbolic link without what it points to; another process that still has
+     * it open reads it until it opens the new one.
      */
     private function delete(string $index, string $data): void
     {
@@ -512,14 +538,12 @@ final class LoupeIndex implements SearchIndex
             return;
         }
 
-        /** @var iterable<SplFileInfo> $entries */
-        $entries = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
-
-        foreach ($entries as $entry) {
-            $entry->isDir() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
+        try {
+            new Filesystem()->remove($directory);
+        } catch (IOException) {
+            // A directory left behind is never read again: `phil_search.json` names the one in use. Failing here would
+            // undo a rebuild already switched to its new directory.
         }
-
-        rmdir($directory);
     }
 
     /**
