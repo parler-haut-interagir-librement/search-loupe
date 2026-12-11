@@ -16,6 +16,7 @@ use Phil\SearchBundle\Domain\ValueObject\Document;
 use Phil\SearchBundle\Domain\ValueObject\Index;
 use Phil\SearchBundle\Domain\ValueObject\SearchQuery;
 use Phil\SearchBundle\Domain\ValueObject\SearchResult;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\Filesystem\Exception\IOException;
 use Symfony\Component\Filesystem\Filesystem;
 use Symfony\Component\Lock\Exception\ExceptionInterface as LockException;
@@ -46,7 +47,11 @@ use Throwable;
  *
  * The lock is a Symfony Lock named after the directory of the index: a flock file in that directory without a factory
  * of its own, or the factory given, whose store may be shared by every process that writes to the directory. A store
- * without shared locks takes the exclusive lock for writes too: they then run one at a time.
+ * without shared locks takes the exclusive lock for writes too: they then run one at a time. In a store whose locks
+ * expire, a lock lives `$lockTtl` seconds at most, so that a process that dies holding it does not block the index for
+ * good; a copy into a new directory that outlasts it may run beside a write. The flock file ignores it.
+ *
+ * An old directory that cannot be deleted is left behind and reported to the logger given, a warning with its path.
  */
 final class LoupeIndex implements SearchIndex
 {
@@ -54,6 +59,9 @@ final class LoupeIndex implements SearchIndex
 
     /** The start of the name of an index's lock, followed by the SHA-256 of the index's directory. */
     public const string LOCK_PREFIX = 'phil_search_loupe:';
+
+    /** Seconds a lock lives at most in a store whose locks expire: longer than the longest copy of an index. */
+    public const float LOCK_TTL = 3_600.0;
 
     private const string FIRST_DATA = 'loupe';
 
@@ -80,6 +88,8 @@ final class LoupeIndex implements SearchIndex
         private readonly LoupeFactoryInterface $factory,
         private readonly ?string $directory = null,
         private readonly ?LockFactory $locks = null,
+        private readonly ?LoggerInterface $logger = null,
+        private readonly float $lockTtl = self::LOCK_TTL,
     ) {
     }
 
@@ -481,7 +491,7 @@ final class LoupeIndex implements SearchIndex
         try {
             new Filesystem()->dumpFile($this->directory.'/'.$index.'/'.self::FIELDS_FILE, json_encode($fields, \JSON_THROW_ON_ERROR));
         } catch (IOException $ioException) {
-            throw new InvalidSearch(\sprintf('The fields of the index "%s" cannot be written.', $index), previous: $ioException);
+            throw InvalidSearch::because(\sprintf('The fields of the index "%s" cannot be written.', $index), $ioException);
         }
     }
 
@@ -501,10 +511,10 @@ final class LoupeIndex implements SearchIndex
         }
 
         try {
-            $lock = ($this->locks ?? new LockFactory(new FlockStore($directory)))->createLock(self::LOCK_PREFIX.hash('sha256', $directory), null);
+            $lock = ($this->locks ?? new LockFactory(new FlockStore($directory)))->createLock(self::LOCK_PREFIX.hash('sha256', $directory), $this->lockTtl);
             $this->acquire($lock, $exclusive);
         } catch (LockException $lockException) {
-            throw new InvalidSearch(\sprintf('The index "%s" cannot be locked.', $index), previous: $lockException);
+            throw InvalidSearch::because(\sprintf('The index "%s" cannot be locked.', $index), $lockException);
         }
 
         try {
@@ -540,9 +550,10 @@ final class LoupeIndex implements SearchIndex
 
         try {
             new Filesystem()->remove($directory);
-        } catch (IOException) {
+        } catch (IOException $ioException) {
             // A directory left behind is never read again: `phil_search.json` names the one in use. Failing here would
             // undo a rebuild already switched to its new directory.
+            $this->logger?->warning('The old directory {directory} of the search index "{index}" could not be deleted.', ['directory' => $directory, 'index' => $index, 'exception' => $ioException]);
         }
     }
 

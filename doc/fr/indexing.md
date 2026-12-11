@@ -1,4 +1,4 @@
-<!-- phil-dev source-sha256=4d4cc8bc9ff2e75add3e1001282b2fa1efd64a764a42b58bd74afee974079eb5 -->
+<!-- phil-dev source-sha256=d1192c8764cff38b9e3b976fc1f18ee9f0fbbcf1c5bdeea40c577de82fdb1ada -->
 # Comment il indexe
 
 Chaque index de `phil/search-bundle` est un index Loupe à lui, dans un répertoire à son nom sous le répertoire
@@ -40,11 +40,14 @@ hexadécimaux après une reconstruction ou un nouveau champ.
   flock dans ce répertoire, `sf.phil_search_loupe-` suivi d'un hachage. Une `LockFactory` donnée à `LoupeIndex` prend sa
   place, son magasin partagé par tous les processus qui écrivent dans le répertoire ; un magasin sans verrous partagés,
   comme Memcached ou une table de base de données, prend le verrou exclusif pour les écritures aussi, qui s'exécutent
-  alors une à la fois.
+  alors une à la fois. Dans un magasin dont les verrous expirent, un verrou vit au plus `LoupeIndex::LOCK_TTL`
+  secondes, une heure, ou la durée donnée : plus que la plus longue copie dans un nouveau répertoire, pour qu'aucune
+  écriture n'y aboutisse, et assez peu pour qu'un processus qui meurt en le tenant ne bloque pas l'index pour de bon.
 - **Une reconstruction garde l'index interrogeable.** `rebuild()` remplit un nouveau répertoire de fichiers de Loupe à
   côté de celui en service, puis le nomme dans `phil_search.json` et supprime l'ancien ; une reconstruction qui échoue
   supprime son propre répertoire et laisse l'index tel qu'il était. Un ancien répertoire qui ne peut être supprimé
-  reste en place, jamais relu, et un répertoire qui est un lien symbolique est supprimé seul, sans les fichiers vers
+  reste en place, jamais relu, et devient un avertissement avec son chemin dans le journal donné à `LoupeIndex` ; un
+  répertoire qui est un lien symbolique est supprimé seul, sans les fichiers vers
   lesquels il pointe. En mémoire, l'index est remplacé une fois chaque document lu.
 - Un nom d'index invalide — autre que 1 à 64 lettres minuscules, chiffres ou `_` — est refusé avant qu'aucun chemin ne
   soit construit.

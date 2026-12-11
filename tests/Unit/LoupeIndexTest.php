@@ -12,9 +12,11 @@ use Phil\SearchBundle\Domain\Exception\InvalidSearch;
 use Phil\SearchBundle\Domain\ValueObject\Document;
 use Phil\SearchBundle\Domain\ValueObject\SearchQuery;
 use Phil\SearchBundle\Domain\ValueObject\SearchResult;
+use Phil\SearchBundle\PhilSearchBundle;
 use Phil\SearchLoupe\LoupeIndex;
 use Phil\SearchLoupe\Tests\Unit\Fixtures\FailingLoupeFactory;
 use Phil\SearchLoupe\Tests\Unit\Fixtures\RecordingLockStore;
+use Phil\SearchLoupe\Tests\Unit\Fixtures\RecordingLogger;
 use Phil\SearchLoupe\Tests\Unit\Fixtures\RecordingLoupeFactory;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\RequiresPhpExtension;
@@ -251,9 +253,10 @@ final class LoupeIndexTest extends TestCase
         self::assertSame([[], 0], $this->found($index, 'pages', SearchQuery::of('')));
     }
 
-    public function testAnOldDirectoryThatCannotBeDeletedLeavesTheRebuildDone(): void
+    public function testAnOldDirectoryThatCannotBeDeletedLeavesTheRebuildDoneAndIsLogged(): void
     {
-        $index = new LoupeIndex(new LoupeFactory(), $this->directory);
+        $logger = new RecordingLogger();
+        $index = new LoupeIndex(new LoupeFactory(), $this->directory, logger: $logger);
         $index->index(Document::of('articles', 'old', ['title' => 'Ancien']));
         chmod($this->directory.'/articles/loupe', 0o500);
 
@@ -267,6 +270,27 @@ final class LoupeIndexTest extends TestCase
         self::assertIsString($data);
         self::assertSame(['loupe' => true, $data => true, 'phil_search.json' => false, 'sf.lock' => false], $this->entries('articles'));
         self::assertSame([['a'], 1], $this->found(new LoupeIndex(new LoupeFactory(), $this->directory), 'articles', SearchQuery::of('')));
+
+        self::assertCount(1, $logger->records);
+        [$level, $message, $context] = $logger->records[0];
+        self::assertSame(['warning', 'The old directory {directory} of the search index "{index}" could not be deleted.'], [$level, $message]);
+        self::assertSame(['directory' => $this->directory.'/articles/loupe', 'index' => 'articles'], array_diff_key($context, ['exception' => true]));
+        self::assertInstanceOf(IOException::class, $context['exception'] ?? null);
+    }
+
+    public function testAnOldDirectoryThatCannotBeDeletedNeedsNoLogger(): void
+    {
+        $index = new LoupeIndex(new LoupeFactory(), $this->directory);
+        $index->index(Document::of('articles', 'old', ['title' => 'Ancien']));
+        chmod($this->directory.'/articles/loupe', 0o500);
+
+        try {
+            $index->rebuild('articles', [[Document::of('articles', 'a', ['title' => 'Jeux'])]]);
+        } finally {
+            chmod($this->directory.'/articles/loupe', 0o700);
+        }
+
+        self::assertSame([['a'], 1], $this->found($index, 'articles', SearchQuery::of('')));
     }
 
     public function testADeletedDirectoryThatIsALinkLeavesWhatItPointsTo(): void
@@ -554,6 +578,22 @@ final class LoupeIndexTest extends TestCase
         }
 
         self::assertSame(['loupe-', 'phil_search.json'], array_map(static fn (string $name): string => str_starts_with($name, 'loupe-') ? 'loupe-' : $name, array_keys($this->entries('articles'))));
+    }
+
+    /**
+     * In a store whose locks expire, each lock lives the TTL given, an hour by default — the bundle's default too —,
+     * so that a process that dies holding it does not block the index for good.
+     */
+    public function testTheLockExpiresAfterItsTtl(): void
+    {
+        $store = new RecordingLockStore();
+        new LoupeIndex(new LoupeFactory(), $this->directory, new LockFactory($store))->index(Document::of('articles', 'a', ['title' => 'Jeux']));
+        self::assertSame([3_600.0, 3_600.0], $store->ttls, 'the exclusive lock to learn the fields, the shared one to write');
+
+        $store->ttls = [];
+        new LoupeIndex(new LoupeFactory(), $this->directory, new LockFactory($store), null, 90.0)->remove('articles', ['a']);
+        self::assertSame([90.0], $store->ttls);
+        self::assertSame(PhilSearchBundle::LOUPE_LOCK_TTL, LoupeIndex::LOCK_TTL);
     }
 
     /**
