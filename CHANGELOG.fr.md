@@ -1,4 +1,4 @@
-<!-- phil-dev source-sha256=50c60442f00b2c2bd0f46c4513b96206cbaecfff9564dd87cd9ed50e8095d4e7 -->
+<!-- phil-dev source-sha256=6cb750fe6e9fc5c46b716071076ab40bc89481f55db9fc3c84237ff93a742212 -->
 # Journal des modifications
 
 [English](CHANGELOG.md)
@@ -6,6 +6,13 @@
 Tous les changements notables de `phil/search-loupe` sont consignés dans ce fichier.
 
 Les mises à jour suivent les principes de [Keep a CHANGELOG](https://keepachangelog.com/).
+
+## 0.2.2-alpha - 2026-12-26
+
+### Modifié
+
+- Accepte `phil/search-bundle` 0.6, dont la rupture ne touche que son composant Twig.
+- Les dépendances de développement nomment `phil/bench`, qui exécute les bancs d'essai.
 
 ## 0.2.1-alpha - 2026-12-22
 
